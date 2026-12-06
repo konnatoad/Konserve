@@ -33,6 +33,14 @@ impl CompressionLevel {
     }
 }
 
+struct PartGuard<'a>(&'a Path);
+
+impl Drop for PartGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
 /// packs the selected files/folders into a .tar.gz with fingerprint.txt embedded, returns the archive path
 pub fn backup_gui(
     folders: &[PathBuf],
@@ -53,14 +61,20 @@ pub fn backup_gui(
         dlog!("[DEBUG] Creating backup archive: {}", zip_path.display());
     }
 
-    let tar_file = File::create(&zip_path).map_err(|e| {
+    let mut part_name = zip_path.clone().into_os_string();
+    part_name.push(format!(".{}.part", Uuid::new_v4()));
+    let part_path = PathBuf::from(part_name);
+
+    let tar_file = File::create_new(&part_path).map_err(|e| {
         let msg = format!(
             "ERROR: failed to create archive {}: {e}",
-            zip_path.display()
+            part_path.display()
         );
         elog!("{msg}");
         msg
     })?;
+    // declared before tar_builder so the file handle is closed before the remove runs
+    let part_guard = PartGuard(&part_path);
     let mut tar_builder = Builder::new(GzEncoder::new(
         BufWriter::new(tar_file),
         compression.level(),
@@ -171,15 +185,6 @@ pub fn backup_gui(
             }
 
             if let Err(e) = tar_builder.append_data(&mut header, entry_name, &mut f) {
-                if skip_locked {
-                    dlog!(
-                        "[WARN] Skipping file {} (write error: {e})",
-                        original_path.display()
-                    );
-                    done += 1;
-                    progress.set(done * 100 / total_files);
-                    continue;
-                }
                 elog!(
                     "ERROR: failed to write {} to archive: {e}",
                     original_path.display()
@@ -249,15 +254,6 @@ pub fn backup_gui(
                     }
                 };
                 if let Err(e) = tar_builder.append_data(&mut header, tar_entry_path, &mut file) {
-                    if skip_locked {
-                        dlog!(
-                            "[WARN] Skipping file {} (write error: {e})",
-                            entry_path.display()
-                        );
-                        done += 1;
-                        progress.set(done * 100 / total_files);
-                        continue;
-                    }
                     elog!(
                         "ERROR: failed to write {} to archive: {e}",
                         entry_path.display()
@@ -271,9 +267,11 @@ pub fn backup_gui(
                 if verbose {
                     dlog!("[DEBUG] Adding directory: {}", entry_path.display());
                 }
-                if let Err(e) = tar_builder.append_data(&mut header, tar_entry_path, io::empty())
-                    && !skip_locked
-                {
+                if let Err(e) = tar_builder.append_data(&mut header, tar_entry_path, io::empty()) {
+                    elog!(
+                        "ERROR: failed to write {} to archive: {e}",
+                        entry_path.display()
+                    );
                     return Err(e.to_string());
                 }
             }
@@ -293,6 +291,8 @@ pub fn backup_gui(
         .and_then(GzEncoder::finish)
         .and_then(|mut out| out.flush())
         .map_err(finalize_err)?;
+    std::fs::rename(&part_path, &zip_path).map_err(finalize_err)?;
+    std::mem::forget(part_guard);
     if verbose {
         dlog!("[DEBUG] Archive finished: {}", zip_path.display());
     }

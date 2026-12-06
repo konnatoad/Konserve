@@ -11,7 +11,7 @@ use std::{
 use flate2::read::GzDecoder;
 use tar::Archive;
 
-enum ArchiveSource {
+pub(crate) enum ArchiveSource {
     Plain(File),
     Gzip { decoder: GzDecoder<File>, pos: u64 },
 }
@@ -36,7 +36,14 @@ impl Seek for ArchiveSource {
             // gzip can't seek, so forward skips read and discard
             Self::Gzip { decoder, pos } => match to {
                 SeekFrom::Current(n) if n >= 0 => {
-                    *pos += io::copy(&mut decoder.by_ref().take(n as u64), &mut io::sink())?;
+                    let copied = io::copy(&mut decoder.by_ref().take(n as u64), &mut io::sink())?;
+                    *pos += copied;
+                    if copied < n as u64 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "archive ended inside an entry",
+                        ));
+                    }
                     Ok(*pos)
                 }
                 _ => Err(io::Error::new(
@@ -49,7 +56,7 @@ impl Seek for ArchiveSource {
 }
 
 /// opens a backup as gzip or plain tar, decided by the magic bytes
-fn open_archive(path: &Path) -> io::Result<ArchiveSource> {
+pub(crate) fn open_archive(path: &Path) -> io::Result<ArchiveSource> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 2];
     file.read_exact(&mut magic)?;
@@ -270,6 +277,12 @@ pub fn restore_backup(
             }
             total_files += 1;
         }
+        // reading to the end makes flate2 check the gzip crc
+        io::copy(&mut count_archive.into_inner(), &mut io::sink()).map_err(|e| {
+            let msg = format!("ERROR: archive is corrupt {}: {e}", zip_path.display());
+            elog!("{msg}");
+            msg
+        })?;
     }
     let total_files = total_files.max(1);
     let mut done: u32 = 0;

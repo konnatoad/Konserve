@@ -15,6 +15,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
+use crate::restore::open_archive;
 use tar::Archive;
 
 #[cfg(target_os = "windows")]
@@ -705,8 +706,7 @@ pub fn parse_fingerprint(
         );
     }
 
-    let file = File::open(zip_path).map_err(|e| e.to_string())?;
-    let mut archive = Archive::new(file);
+    let mut archive = Archive::new(open_archive(zip_path).map_err(|e| e.to_string())?);
     let mut path_map = HashMap::new();
 
     if verbose {
@@ -740,8 +740,7 @@ pub fn parse_fingerprint(
         dlog!("[DEBUG] Re-opening archive to collect entries");
     }
 
-    let file = File::open(zip_path).map_err(|e| e.to_string())?;
-    let mut archive = Archive::new(file);
+    let mut archive = Archive::new(open_archive(zip_path).map_err(|e| e.to_string())?);
     let mut entries = Vec::new();
 
     for entry in archive.entries_with_seek().map_err(|e| e.to_string())? {
