@@ -6,7 +6,7 @@ mod helpers;
 mod restore;
 mod theme;
 
-use backup::backup_gui;
+use backup::{CompressionLevel, backup_gui};
 use helpers::BackupNameMode;
 use helpers::ConflictResolutionMode;
 use helpers::Progress;
@@ -461,8 +461,8 @@ impl GUIApp {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(800));
 
-                set_status(&status, "Packing into .tar");
-                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, true) {
+                set_status(&status, "Packing into .tar.gz");
+                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, true, CompressionLevel::Normal) {
                     Ok(path) => {
                         set_status(&status, format!("✅ Backup created:\n{}", path.display()));
                     }
@@ -489,7 +489,7 @@ impl GUIApp {
         self.backup_progress = Some(progress.clone());
         let verbose = self.verbose_logging;
 
-        set_status(&status, "Packing into .tar");
+        set_status(&status, "Packing into .tar.gz");
 
         std::thread::Builder::new()
             .name("konserve-backup".into())
@@ -502,6 +502,7 @@ impl GUIApp {
                     &progress,
                     verbose,
                     skip_locked,
+                    CompressionLevel::Normal,
                 ) {
                     Ok(path) => {
                         set_status(&status, format!("✅ Backup created:\n{}", path.display()));
@@ -552,12 +553,12 @@ impl eframe::App for GUIApp {
                 return;
             };
                         self.overwrite_confirm = None;
-                        set_status(&status, "Packing into .tar");
+                        set_status(&status, "Packing into .tar.gz");
                         std::thread::Builder::new()
                             .name("konserve-backup".into())
                             .stack_size(8 * 1024 * 1024)
                             .spawn(move || {
-                                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, false) {
+                                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, false, CompressionLevel::Normal) {
                                     Ok(path) => { set_status(&status, format!("✅ Backup created:\n{}", path.display())); }
                                     Err(e) => {
                                         elog!("ERROR: backup failed: {e}");
@@ -1249,10 +1250,10 @@ impl eframe::App for GUIApp {
                                     // figure out the filename
                                     let filename = match &self.backup_name_mode {
                                         BackupNameMode::Timestamp(fmt) => {
-                                            format!("backup_{}.tar", Local::now().format(fmt))
+                                            format!("backup_{}.tar.gz", Local::now().format(fmt))
                                         }
                                         BackupNameMode::Fixed(name) => {
-                                            format!("{name}.tar")
+                                            format!("{name}.tar.gz")
                                         }
                                     };
 
@@ -1272,7 +1273,7 @@ impl eframe::App for GUIApp {
                                 .then(|| {
                                     let status = self.status.clone();
                                     if let Some(zip_file) = FileDialog::new().set_directory(exe_dir())
-                                        .add_filter("Tar archives", &["tar", "tar.gz"])
+                                        .add_filter("Tar archives", &["tar", "gz"])
                                         .pick_file()
                                     {
                                         self.restore_opening = true;
@@ -1534,7 +1535,7 @@ impl eframe::App for GUIApp {
                         if is_fixed {
                             let resp = ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.backup_name_input).desired_width(160.0));
-                                ui.weak(format!("-> {}.tar", self.backup_name_input));
+                                ui.weak(format!("-> {}.tar.gz", self.backup_name_input));
                             });
                             if resp.response.changed() {
                                 self.backup_name_mode = BackupNameMode::Fixed(self.backup_name_input.clone());
@@ -1562,7 +1563,7 @@ impl eframe::App for GUIApp {
                                     }
                                 });
                             let preview = Local::now().format(&current_fmt).to_string();
-                            ui.weak(format!("-> backup_{preview}.tar"));
+                            ui.weak(format!("-> backup_{preview}.tar.gz"));
                         }
                     });
 

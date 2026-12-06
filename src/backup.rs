@@ -1,7 +1,9 @@
-﻿//! packs stuff into .tar archives, fingerprint.txt embedded so we can find it all again on restore
+﻿//! packs stuff into .tar.gz archives, fingerprint.txt embedded so we can find it all again on restore
 use crate::helpers::{Progress, get_fingered};
 use crate::{dlog, elog};
-use std::io::BufWriter;
+use flate2::{Compression, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use std::io::{BufWriter, Write};
 use std::{
     fs::File,
     io,
@@ -13,7 +15,25 @@ use tar::{Builder, Header};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-/// packs the selected files/folders into a .tar with fingerprint.txt embedded, returns the archive path
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum CompressionLevel {
+    Fast,
+    #[default]
+    Normal,
+    Maximum,
+}
+
+impl CompressionLevel {
+    fn level(self) -> Compression {
+        match self {
+            Self::Fast => Compression::new(1),
+            Self::Normal => Compression::new(6),
+            Self::Maximum => Compression::new(9),
+        }
+    }
+}
+
+/// packs the selected files/folders into a .tar.gz with fingerprint.txt embedded, returns the archive path
 pub fn backup_gui(
     folders: &[PathBuf],
     output_dir: &Path,
@@ -21,6 +41,7 @@ pub fn backup_gui(
     progress: &Progress,
     verbose: bool,
     skip_locked: bool,
+    compression: CompressionLevel,
 ) -> Result<PathBuf, String> {
     if verbose {
         dlog!("[DEBUG] backup_gui: Started");
@@ -40,7 +61,10 @@ pub fn backup_gui(
         elog!("{msg}");
         msg
     })?;
-    let mut tar_builder = Builder::new(BufWriter::new(tar_file));
+    let mut tar_builder = Builder::new(GzEncoder::new(
+        BufWriter::new(tar_file),
+        compression.level(),
+    ));
 
     let mut fingerprint_content = format!("{}\n[Backup Info]\n", get_fingered());
 
@@ -256,14 +280,19 @@ pub fn backup_gui(
         }
     }
 
-    tar_builder.finish().map_err(|e| {
+    let finalize_err = |e: io::Error| {
         let msg = format!(
             "ERROR: failed to finalize archive {}: {e}",
             zip_path.display()
         );
         elog!("{msg}");
         msg
-    })?;
+    };
+    tar_builder
+        .into_inner()
+        .and_then(GzEncoder::finish)
+        .and_then(|mut out| out.flush())
+        .map_err(finalize_err)?;
     if verbose {
         dlog!("[DEBUG] Archive finished: {}", zip_path.display());
     }

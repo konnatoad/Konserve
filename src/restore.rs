@@ -1,14 +1,68 @@
-﻿//! unpacks .tar backups, checks the fingerprint, puts files back where they came from
+﻿//! unpacks .tar.gz and plain .tar backups, checks the fingerprint, puts files back where they came from
 use crate::helpers::{ConflictResolutionMode, Progress, adjust_path, get_fingered};
 use crate::{dlog, elog};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::Read,
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
 };
+use flate2::read::GzDecoder;
 use tar::Archive;
+
+enum ArchiveSource {
+    Plain(File),
+    Gzip { decoder: GzDecoder<File>, pos: u64 },
+}
+
+impl Read for ArchiveSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(f) => f.read(buf),
+            Self::Gzip { decoder, pos } => {
+                let n = decoder.read(buf)?;
+                *pos += n as u64;
+                Ok(n)
+            }
+        }
+    }
+}
+
+impl Seek for ArchiveSource {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Plain(f) => f.seek(to),
+            // gzip can't seek, so forward skips read and discard
+            Self::Gzip { decoder, pos } => match to {
+                SeekFrom::Current(n) if n >= 0 => {
+                    *pos += io::copy(&mut decoder.by_ref().take(n as u64), &mut io::sink())?;
+                    Ok(*pos)
+                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "gzip archives only seek forward",
+                )),
+            },
+        }
+    }
+}
+
+/// opens a backup as gzip or plain tar, decided by the magic bytes
+fn open_archive(path: &Path) -> io::Result<ArchiveSource> {
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic)?;
+    file.seek(SeekFrom::Start(0))?;
+    if magic == [0x1f, 0x8b] {
+        Ok(ArchiveSource::Gzip {
+            decoder: GzDecoder::new(file),
+            pos: 0,
+        })
+    } else {
+        Ok(ArchiveSource::Plain(file))
+    }
+}
 
 /// what the user picked when a restore hits a conflict, sent back from the ui
 pub enum ConflictAnswer {
@@ -113,7 +167,7 @@ pub fn restore_backup(
 ) -> Result<(), String> {
     *status.lock().unwrap() = "Restoring backup…".into();
 
-    let mut archive = Archive::new(File::open(zip_path).map_err(|e| {
+    let mut archive = Archive::new(open_archive(zip_path).map_err(|e| {
         let msg = format!("ERROR: cannot open archive {}: {e}", zip_path.display());
         elog!("{msg}");
         msg
@@ -186,7 +240,7 @@ pub fn restore_backup(
     // counting as we go so we don't have to walk the archive twice
     let mut total_files: u32 = 0;
     {
-        let mut count_archive = Archive::new(File::open(zip_path).map_err(|e| {
+        let mut count_archive = Archive::new(open_archive(zip_path).map_err(|e| {
             let msg = format!(
                 "ERROR: cannot reopen archive for counting {}: {e}",
                 zip_path.display()
@@ -225,7 +279,7 @@ pub fn restore_backup(
     }
 
     let current_home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("C:\\"));
-    let mut archive = Archive::new(File::open(zip_path).map_err(|e| {
+    let mut archive = Archive::new(open_archive(zip_path).map_err(|e| {
         let msg = format!(
             "ERROR: cannot reopen archive for extraction {}: {e}",
             zip_path.display()
