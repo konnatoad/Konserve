@@ -199,6 +199,8 @@ pub struct KonserveConfig {
     pub load_templates_from_exe_dir: bool,
     #[serde(default)]
     pub backup_name_mode: BackupNameMode,
+    #[serde(default)]
+    pub compression_level: crate::backup::CompressionLevel,
 }
 
 pub fn exe_dir() -> PathBuf {

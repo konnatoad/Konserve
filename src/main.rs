@@ -290,6 +290,7 @@ struct GUIApp {
     save_template_exe_dir: bool,
     load_templates_from_exe_dir: bool,
     backup_name_mode: BackupNameMode,
+    compression_level: CompressionLevel,
     // scratch buffer for the name input in settings
     backup_name_input: String,
     overwrite_confirm: Option<PathBuf>,
@@ -337,6 +338,7 @@ impl Default for GUIApp {
             save_to_exe_dir: config.save_to_exe_dir,
             save_template_exe_dir: config.save_template_exe_dir,
             load_templates_from_exe_dir: config.load_templates_from_exe_dir,
+            compression_level: config.compression_level,
             backup_name_input: match &config.backup_name_mode {
                 BackupNameMode::Timestamp(s) | BackupNameMode::Fixed(s) => s.clone(),
             },
@@ -436,6 +438,7 @@ impl GUIApp {
         let progress = Progress::default();
         self.backup_progress = Some(progress.clone());
         let verbose = self.verbose_logging;
+        let compression = self.compression_level;
 
         set_status(&status, "Closing apps…");
 
@@ -462,7 +465,7 @@ impl GUIApp {
                 std::thread::sleep(std::time::Duration::from_millis(800));
 
                 set_status(&status, "Packing into .tar.gz");
-                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, true, CompressionLevel::Normal) {
+                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, true, compression) {
                     Ok(path) => {
                         set_status(&status, format!("✅ Backup created:\n{}", path.display()));
                     }
@@ -488,6 +491,7 @@ impl GUIApp {
         let progress = Progress::default();
         self.backup_progress = Some(progress.clone());
         let verbose = self.verbose_logging;
+        let compression = self.compression_level;
 
         set_status(&status, "Packing into .tar.gz");
 
@@ -502,7 +506,7 @@ impl GUIApp {
                     &progress,
                     verbose,
                     skip_locked,
-                    CompressionLevel::Normal,
+                    compression,
                 ) {
                     Ok(path) => {
                         set_status(&status, format!("✅ Backup created:\n{}", path.display()));
@@ -540,6 +544,7 @@ impl eframe::App for GUIApp {
                         let progress = Progress::default();
                         self.backup_progress = Some(progress.clone());
                         let verbose = self.verbose_logging;
+                        let compression = self.compression_level;
                         let Some(out_dir) = dest.parent().map(|p| p.to_path_buf()) else {
                 elog!("ERROR: overwrite confirm: dest has no parent: {}", dest.display());
                 set_status(&self.status, "❌ Internal error: invalid path.");
@@ -558,7 +563,7 @@ impl eframe::App for GUIApp {
                             .name("konserve-backup".into())
                             .stack_size(8 * 1024 * 1024)
                             .spawn(move || {
-                                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, false, CompressionLevel::Normal) {
+                                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, false, compression) {
                                     Ok(path) => { set_status(&status, format!("✅ Backup created:\n{}", path.display())); }
                                     Err(e) => {
                                         elog!("ERROR: backup failed: {e}");
@@ -1565,6 +1570,21 @@ impl eframe::App for GUIApp {
                             let preview = Local::now().format(&current_fmt).to_string();
                             ui.weak(format!("-> backup_{preview}.tar.gz"));
                         }
+
+                        ui.add_space(4.0);
+
+                        ui.label("Compression:");
+                        egui::ComboBox::from_id_salt("compression_level")
+                            .selected_text(match self.compression_level {
+                                CompressionLevel::Fast => "Fast",
+                                CompressionLevel::Normal => "Normal",
+                                CompressionLevel::Maximum => "Maximum",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.compression_level, CompressionLevel::Fast, "Fast");
+                                ui.selectable_value(&mut self.compression_level, CompressionLevel::Normal, "Normal");
+                                ui.selectable_value(&mut self.compression_level, CompressionLevel::Maximum, "Maximum");
+                            });
                     });
 
                     });
@@ -1596,6 +1616,7 @@ impl eframe::App for GUIApp {
                             self.config.save_template_exe_dir = self.save_template_exe_dir;
                             self.config.load_templates_from_exe_dir = self.load_templates_from_exe_dir;
                             self.config.backup_name_mode = self.backup_name_mode.clone();
+                            self.config.compression_level = self.compression_level;
                             let msg = if self.config.save() { "✅ Settings saved" } else { "❌ Failed to save settings" };
                             *self.status.lock().unwrap() = msg.into();
                             ui.ctx().request_repaint();

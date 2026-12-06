@@ -61,9 +61,7 @@ pub fn backup_gui(
         dlog!("[DEBUG] Creating backup archive: {}", zip_path.display());
     }
 
-    let mut part_name = zip_path.clone().into_os_string();
-    part_name.push(format!(".{}.part", Uuid::new_v4()));
-    let part_path = PathBuf::from(part_name);
+    let part_path = zip_path.with_file_name(format!(".{}.part", Uuid::new_v4()));
 
     let tar_file = File::create_new(&part_path).map_err(|e| {
         let msg = format!(
