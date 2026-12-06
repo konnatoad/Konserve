@@ -201,6 +201,8 @@ pub struct KonserveConfig {
     pub backup_name_mode: BackupNameMode,
     #[serde(default)]
     pub compression_level: crate::backup::CompressionLevel,
+    #[serde(default)]
+    pub compress_backups: bool,
 }
 
 pub fn exe_dir() -> PathBuf {

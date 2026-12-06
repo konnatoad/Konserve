@@ -1,4 +1,4 @@
-﻿//! packs stuff into .tar.gz archives, fingerprint.txt embedded so we can find it all again on restore
+﻿//! packs stuff into .tar or .tar.gz archives, fingerprint.txt embedded so we can find it all again on restore
 use crate::helpers::{Progress, get_fingered};
 use crate::{dlog, elog};
 use flate2::{Compression, write::GzEncoder};
@@ -33,6 +33,40 @@ impl CompressionLevel {
     }
 }
 
+pub fn archive_extension(compress: bool) -> &'static str {
+    if compress { ".tar.gz" } else { ".tar" }
+}
+
+enum ArchiveWriter {
+    Plain(BufWriter<File>),
+    Gzip(GzEncoder<BufWriter<File>>),
+}
+
+impl Write for ArchiveWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(w) => w.write(buf),
+            Self::Gzip(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(w) => w.flush(),
+            Self::Gzip(w) => w.flush(),
+        }
+    }
+}
+
+impl ArchiveWriter {
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Self::Plain(mut w) => w.flush(),
+            Self::Gzip(w) => w.finish()?.flush(),
+        }
+    }
+}
+
 struct PartGuard<'a>(&'a Path);
 
 impl Drop for PartGuard<'_> {
@@ -41,7 +75,7 @@ impl Drop for PartGuard<'_> {
     }
 }
 
-/// packs the selected files/folders into a .tar.gz with fingerprint.txt embedded, returns the archive path
+/// packs the selected files/folders into a .tar (.tar.gz when compressed) with fingerprint.txt embedded, returns the archive path
 pub fn backup_gui(
     folders: &[PathBuf],
     output_dir: &Path,
@@ -49,7 +83,7 @@ pub fn backup_gui(
     progress: &Progress,
     verbose: bool,
     skip_locked: bool,
-    compression: CompressionLevel,
+    compression: Option<CompressionLevel>,
 ) -> Result<PathBuf, String> {
     if verbose {
         dlog!("[DEBUG] backup_gui: Started");
@@ -73,10 +107,11 @@ pub fn backup_gui(
     })?;
     // declared before tar_builder so the file handle is closed before the remove runs
     let part_guard = PartGuard(&part_path);
-    let mut tar_builder = Builder::new(GzEncoder::new(
-        BufWriter::new(tar_file),
-        compression.level(),
-    ));
+    let writer = BufWriter::new(tar_file);
+    let mut tar_builder = Builder::new(match compression {
+        Some(level) => ArchiveWriter::Gzip(GzEncoder::new(writer, level.level())),
+        None => ArchiveWriter::Plain(writer),
+    });
 
     let mut fingerprint_content = format!("{}\n[Backup Info]\n", get_fingered());
 
@@ -286,8 +321,7 @@ pub fn backup_gui(
     };
     tar_builder
         .into_inner()
-        .and_then(GzEncoder::finish)
-        .and_then(|mut out| out.flush())
+        .and_then(ArchiveWriter::finish)
         .map_err(finalize_err)?;
     std::fs::rename(&part_path, &zip_path).map_err(finalize_err)?;
     std::mem::forget(part_guard);
