@@ -17,7 +17,7 @@ dependencies = [
  "serde_json",
  "tar",
  "uuid",
- "walkdir",
+ "walkdir 3.0.0",
  "windows 0.101.0",
 ]
 
@@ -1710,7 +1710,7 @@ dependencies = [
  "jni-sys 0.3.0",
  "log",
  "thiserror 1.0.69",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-sys 0.45.0",
 ]
 
@@ -1727,7 +1727,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.18",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-link 0.2.1",
 ]
 
@@ -3611,6 +3611,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "walkdir"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05d7cdb816457d06cd03c1acc71e66b07779ebd36f79365ba39d11f67e2f4886"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4338,6 +4350,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
