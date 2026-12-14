@@ -1,7 +1,9 @@
-﻿//! packs stuff into .tar archives, fingerprint.txt embedded so we can find it all again on restore
+﻿//! packs stuff into .tar or .tar.gz archives, fingerprint.txt embedded so we can find it all again on restore
 use crate::helpers::{Progress, get_fingered};
 use crate::{dlog, elog};
-use std::io::BufWriter;
+use flate2::{Compression, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use std::io::{BufWriter, Write};
 use std::{
     fs::File,
     io,
@@ -13,7 +15,67 @@ use tar::{Builder, Header};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-/// packs the selected files/folders into a .tar with fingerprint.txt embedded, returns the archive path
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum CompressionLevel {
+    Fast,
+    #[default]
+    Normal,
+    Maximum,
+}
+
+impl CompressionLevel {
+    fn level(self) -> Compression {
+        match self {
+            Self::Fast => Compression::new(1),
+            Self::Normal => Compression::new(6),
+            Self::Maximum => Compression::new(9),
+        }
+    }
+}
+
+pub fn archive_extension(compress: bool) -> &'static str {
+    if compress { ".tar.gz" } else { ".tar" }
+}
+
+enum ArchiveWriter {
+    Plain(BufWriter<File>),
+    Gzip(GzEncoder<BufWriter<File>>),
+}
+
+impl Write for ArchiveWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(w) => w.write(buf),
+            Self::Gzip(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(w) => w.flush(),
+            Self::Gzip(w) => w.flush(),
+        }
+    }
+}
+
+impl ArchiveWriter {
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Self::Plain(mut w) => w.flush(),
+            Self::Gzip(w) => w.finish()?.flush(),
+        }
+    }
+}
+
+struct PartGuard<'a>(&'a Path);
+
+impl Drop for PartGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// packs the selected files/folders into a .tar (.tar.gz when compressed) with fingerprint.txt embedded, returns the archive path
 pub fn backup_gui(
     folders: &[PathBuf],
     output_dir: &Path,
@@ -21,6 +83,7 @@ pub fn backup_gui(
     progress: &Progress,
     verbose: bool,
     skip_locked: bool,
+    compression: Option<CompressionLevel>,
 ) -> Result<PathBuf, String> {
     if verbose {
         dlog!("[DEBUG] backup_gui: Started");
@@ -32,15 +95,23 @@ pub fn backup_gui(
         dlog!("[DEBUG] Creating backup archive: {}", zip_path.display());
     }
 
-    let tar_file = File::create(&zip_path).map_err(|e| {
+    let part_path = zip_path.with_file_name(format!(".{}.part", Uuid::new_v4()));
+
+    let tar_file = File::create_new(&part_path).map_err(|e| {
         let msg = format!(
             "ERROR: failed to create archive {}: {e}",
-            zip_path.display()
+            part_path.display()
         );
         elog!("{msg}");
         msg
     })?;
-    let mut tar_builder = Builder::new(BufWriter::new(tar_file));
+    // declared before tar_builder so the file handle is closed before the remove runs
+    let part_guard = PartGuard(&part_path);
+    let writer = BufWriter::new(tar_file);
+    let mut tar_builder = Builder::new(match compression {
+        Some(level) => ArchiveWriter::Gzip(GzEncoder::new(writer, level.level())),
+        None => ArchiveWriter::Plain(writer),
+    });
 
     let mut fingerprint_content = format!("{}\n[Backup Info]\n", get_fingered());
 
@@ -147,15 +218,6 @@ pub fn backup_gui(
             }
 
             if let Err(e) = tar_builder.append_data(&mut header, entry_name, &mut f) {
-                if skip_locked {
-                    dlog!(
-                        "[WARN] Skipping file {} (write error: {e})",
-                        original_path.display()
-                    );
-                    done += 1;
-                    progress.set(done * 100 / total_files);
-                    continue;
-                }
                 elog!(
                     "ERROR: failed to write {} to archive: {e}",
                     original_path.display()
@@ -175,7 +237,7 @@ pub fn backup_gui(
 
         for entry in walk_entries {
             let entry_path = entry.path();
-            let metadata = match entry.metadata() {
+            let metadata = match std::fs::symlink_metadata(entry_path) {
                 Ok(m) => m,
                 Err(e) => {
                     if skip_locked {
@@ -225,15 +287,6 @@ pub fn backup_gui(
                     }
                 };
                 if let Err(e) = tar_builder.append_data(&mut header, tar_entry_path, &mut file) {
-                    if skip_locked {
-                        dlog!(
-                            "[WARN] Skipping file {} (write error: {e})",
-                            entry_path.display()
-                        );
-                        done += 1;
-                        progress.set(done * 100 / total_files);
-                        continue;
-                    }
                     elog!(
                         "ERROR: failed to write {} to archive: {e}",
                         entry_path.display()
@@ -247,23 +300,31 @@ pub fn backup_gui(
                 if verbose {
                     dlog!("[DEBUG] Adding directory: {}", entry_path.display());
                 }
-                if let Err(e) = tar_builder.append_data(&mut header, tar_entry_path, io::empty())
-                    && !skip_locked
-                {
+                if let Err(e) = tar_builder.append_data(&mut header, tar_entry_path, io::empty()) {
+                    elog!(
+                        "ERROR: failed to write {} to archive: {e}",
+                        entry_path.display()
+                    );
                     return Err(e.to_string());
                 }
             }
         }
     }
 
-    tar_builder.finish().map_err(|e| {
+    let finalize_err = |e: io::Error| {
         let msg = format!(
             "ERROR: failed to finalize archive {}: {e}",
             zip_path.display()
         );
         elog!("{msg}");
         msg
-    })?;
+    };
+    tar_builder
+        .into_inner()
+        .and_then(ArchiveWriter::finish)
+        .map_err(finalize_err)?;
+    std::fs::rename(&part_path, &zip_path).map_err(finalize_err)?;
+    std::mem::forget(part_guard);
     if verbose {
         dlog!("[DEBUG] Archive finished: {}", zip_path.display());
     }

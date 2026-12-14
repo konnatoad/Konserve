@@ -6,7 +6,7 @@ mod helpers;
 mod restore;
 mod theme;
 
-use backup::backup_gui;
+use backup::{CompressionLevel, archive_extension, backup_gui};
 use helpers::BackupNameMode;
 use helpers::ConflictResolutionMode;
 use helpers::Progress;
@@ -113,13 +113,14 @@ struct PendingBackup {
     out_dir: PathBuf,
     filename: String,
     detected: Vec<PendingLock>,
+    compression: Option<CompressionLevel>,
 }
 
 type RestoreMsg = Result<(FolderTreeNode, PathBuf), String>;
 
 type FileDialogMsg = Vec<PathBuf>;
 
-type DetectResult = (Vec<PendingLock>, Vec<PathBuf>, PathBuf, String);
+type DetectResult = (Vec<PendingLock>, Vec<PathBuf>, PathBuf, String, Option<CompressionLevel>);
 
 #[derive(Serialize, Deserialize)]
 struct BackupTemplate {
@@ -290,9 +291,11 @@ struct GUIApp {
     save_template_exe_dir: bool,
     load_templates_from_exe_dir: bool,
     backup_name_mode: BackupNameMode,
+    compression_level: CompressionLevel,
+    compress_backups: bool,
     // scratch buffer for the name input in settings
     backup_name_input: String,
-    overwrite_confirm: Option<PathBuf>,
+    overwrite_confirm: Option<(PathBuf, Option<CompressionLevel>)>,
     conflict_rx: Option<mpsc::Receiver<PathBuf>>,
     conflict_answer_tx: Option<mpsc::Sender<ConflictAnswer>>,
     conflict_file: Option<PathBuf>,
@@ -337,6 +340,8 @@ impl Default for GUIApp {
             save_to_exe_dir: config.save_to_exe_dir,
             save_template_exe_dir: config.save_template_exe_dir,
             load_templates_from_exe_dir: config.load_templates_from_exe_dir,
+            compression_level: config.compression_level,
+            compress_backups: config.compress_backups,
             backup_name_input: match &config.backup_name_mode {
                 BackupNameMode::Timestamp(s) | BackupNameMode::Fixed(s) => s.clone(),
             },
@@ -369,6 +374,7 @@ impl GUIApp {
         folders: Vec<PathBuf>,
         out_dir: PathBuf,
         filename: String,
+        compression: Option<CompressionLevel>,
     ) {
         let (tx, rx) = mpsc::channel();
         self.detect_rx = Some(rx);
@@ -421,7 +427,7 @@ impl GUIApp {
                 });
             }
 
-            let _ = tx.send((detected, folders, out_dir, filename));
+            let _ = tx.send((detected, folders, out_dir, filename, compression));
         });
     }
 
@@ -431,11 +437,13 @@ impl GUIApp {
         out_dir: PathBuf,
         filename: String,
         apps: Vec<ClosedApp>,
+        compression: Option<CompressionLevel>,
     ) {
         let status = self.status.clone();
         let progress = Progress::default();
         self.backup_progress = Some(progress.clone());
         let verbose = self.verbose_logging;
+        let ext = archive_extension(compression.is_some());
 
         set_status(&status, "Closing apps…");
 
@@ -461,8 +469,8 @@ impl GUIApp {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(800));
 
-                set_status(&status, "Packing into .tar");
-                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, true) {
+                set_status(&status, format!("Packing into {ext}"));
+                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, true, compression) {
                     Ok(path) => {
                         set_status(&status, format!("✅ Backup created:\n{}", path.display()));
                     }
@@ -483,13 +491,14 @@ impl GUIApp {
         out_dir: PathBuf,
         filename: String,
         skip_locked: bool,
+        compression: Option<CompressionLevel>,
     ) {
         let status = self.status.clone();
         let progress = Progress::default();
         self.backup_progress = Some(progress.clone());
         let verbose = self.verbose_logging;
 
-        set_status(&status, "Packing into .tar");
+        set_status(&status, format!("Packing into {}", archive_extension(compression.is_some())));
 
         std::thread::Builder::new()
             .name("konserve-backup".into())
@@ -502,6 +511,7 @@ impl GUIApp {
                     &progress,
                     verbose,
                     skip_locked,
+                    compression,
                 ) {
                     Ok(path) => {
                         set_status(&status, format!("✅ Backup created:\n{}", path.display()));
@@ -528,7 +538,7 @@ impl eframe::App for GUIApp {
             }
             ui.add_space(6.0);
 
-            if let Some(ref dest) = self.overwrite_confirm.clone() {
+            if let Some((dest, compression)) = self.overwrite_confirm.clone() {
                 ui.separator();
                 ui.colored_label(egui::Color32::YELLOW, format!("⚠ '{}' already exists. Overwrite?", dest.file_name().unwrap_or_default().to_string_lossy()));
                 ui.horizontal(|ui| {
@@ -552,12 +562,12 @@ impl eframe::App for GUIApp {
                 return;
             };
                         self.overwrite_confirm = None;
-                        set_status(&status, "Packing into .tar");
+                        set_status(&status, format!("Packing into {}", archive_extension(compression.is_some())));
                         std::thread::Builder::new()
                             .name("konserve-backup".into())
                             .stack_size(8 * 1024 * 1024)
                             .spawn(move || {
-                                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, false) {
+                                match backup_gui(&folders, &out_dir, &filename, &progress, verbose, false, compression) {
                                     Ok(path) => { set_status(&status, format!("✅ Backup created:\n{}", path.display())); }
                                     Err(e) => {
                                         elog!("ERROR: backup failed: {e}");
@@ -605,11 +615,11 @@ impl eframe::App for GUIApp {
                                 },
                             })
                             .collect();
-                        self.start_backup_after_kill(pending.folders, pending.out_dir, pending.filename, apps);
+                        self.start_backup_after_kill(pending.folders, pending.out_dir, pending.filename, apps, pending.compression);
                     }
                     if ui.button("Skip locked files").clicked() {
                         let pending = self.pending_backup.take().unwrap();
-                        self.start_backup(pending.folders, pending.out_dir, pending.filename, true);
+                        self.start_backup(pending.folders, pending.out_dir, pending.filename, true, pending.compression);
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending_backup = None;
@@ -880,16 +890,16 @@ impl eframe::App for GUIApp {
             ui.set_opacity(0.3 + 0.7 * tab_fade);
             match self.tab {
                 MainTab::Home => {
-                    if let Some((detected, folders, out_dir, filename)) =
+                    if let Some((detected, folders, out_dir, filename, compression)) =
                         self.detect_rx.as_ref().and_then(|rx| rx.try_recv().ok())
                     {
                         self.detect_rx = None;
                         self.detecting_apps = false;
                         if detected.is_empty() {
-                            self.start_backup(folders, out_dir, filename, false);
+                            self.start_backup(folders, out_dir, filename, false, compression);
                         } else {
                             *self.status.lock().unwrap() = "Waiting…".into();
-                            self.pending_backup = Some(PendingBackup { folders, out_dir, filename, detected });
+                            self.pending_backup = Some(PendingBackup { folders, out_dir, filename, detected, compression });
                         }
                     }
 
@@ -1247,24 +1257,24 @@ impl eframe::App for GUIApp {
                                     };
 
                                     // figure out the filename
+                                    let compression = self.compress_backups.then_some(self.compression_level);
+                                    let ext = archive_extension(compression.is_some());
                                     let filename = match &self.backup_name_mode {
                                         BackupNameMode::Timestamp(fmt) => {
-                                            format!("backup_{}.tar", Local::now().format(fmt))
+                                            format!("backup_{}{ext}", Local::now().format(fmt))
                                         }
-                                        BackupNameMode::Fixed(name) => {
-                                            format!("{name}.tar")
-                                        }
+                                        BackupNameMode::Fixed(name) => format!("{name}{ext}"),
                                     };
 
                                     // check for overwrite if it's a fixed name
                                     let dest = out_dir.join(&filename);
                                     if matches!(self.backup_name_mode, BackupNameMode::Fixed(_)) && dest.exists() {
-                                        self.overwrite_confirm = Some(dest);
+                                        self.overwrite_confirm = Some((dest, compression));
                                         return;
                                     }
 
                                     set_status(&status, "Checking for open apps…");
-                                    self.spawn_detect_and_backup(folders, out_dir, filename);
+                                    self.spawn_detect_and_backup(folders, out_dir, filename, compression);
     });
                             ui.add_sized(btn_size, egui::Button::new("Restore Backup"))
                                 .on_hover_text("⚠ Only restore archives you created yourself. Restoring untrusted archives can overwrite files on your system.")
@@ -1272,7 +1282,7 @@ impl eframe::App for GUIApp {
                                 .then(|| {
                                     let status = self.status.clone();
                                     if let Some(zip_file) = FileDialog::new().set_directory(exe_dir())
-                                        .add_filter("Tar archives", &["tar", "tar.gz"])
+                                        .add_filter("Tar archives", &["tar", "gz"])
                                         .pick_file()
                                     {
                                         self.restore_opening = true;
@@ -1534,7 +1544,7 @@ impl eframe::App for GUIApp {
                         if is_fixed {
                             let resp = ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.backup_name_input).desired_width(160.0));
-                                ui.weak(format!("-> {}.tar", self.backup_name_input));
+                                ui.weak(format!("-> {}{}", self.backup_name_input, archive_extension(self.compress_backups)));
                             });
                             if resp.response.changed() {
                                 self.backup_name_mode = BackupNameMode::Fixed(self.backup_name_input.clone());
@@ -1562,7 +1572,25 @@ impl eframe::App for GUIApp {
                                     }
                                 });
                             let preview = Local::now().format(&current_fmt).to_string();
-                            ui.weak(format!("-> backup_{preview}.tar"));
+                            ui.weak(format!("-> backup_{preview}{}", archive_extension(self.compress_backups)));
+                        }
+
+                        ui.add_space(4.0);
+
+                        theme::toggle(ui, &mut self.compress_backups, "Compress backups");
+                        if self.compress_backups {
+                            ui.label("Compression:");
+                            egui::ComboBox::from_id_salt("compression_level")
+                                .selected_text(match self.compression_level {
+                                    CompressionLevel::Fast => "Fast",
+                                    CompressionLevel::Normal => "Normal",
+                                    CompressionLevel::Maximum => "Maximum",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.compression_level, CompressionLevel::Fast, "Fast");
+                                    ui.selectable_value(&mut self.compression_level, CompressionLevel::Normal, "Normal");
+                                    ui.selectable_value(&mut self.compression_level, CompressionLevel::Maximum, "Maximum");
+                                });
                         }
                     });
 
@@ -1595,6 +1623,8 @@ impl eframe::App for GUIApp {
                             self.config.save_template_exe_dir = self.save_template_exe_dir;
                             self.config.load_templates_from_exe_dir = self.load_templates_from_exe_dir;
                             self.config.backup_name_mode = self.backup_name_mode.clone();
+                            self.config.compression_level = self.compression_level;
+                            self.config.compress_backups = self.compress_backups;
                             let msg = if self.config.save() { "✅ Settings saved" } else { "❌ Failed to save settings" };
                             *self.status.lock().unwrap() = msg.into();
                             ui.ctx().request_repaint();

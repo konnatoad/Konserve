@@ -2,7 +2,7 @@
 
 A simple GUI backup utility for Windows, designed to help you **back up** important folders or files and **restore them** later—even on a different machine or user account.
 
-> ✔ Portable backups with timestamped TARs  
+> ✔ Portable backups with timestamped `.tar` archives  
 > ✔ Embedded build-time fingerprint  
 > ✔ Template support  
 > ✔ Partial restore with visual tree selection & progress  
@@ -18,7 +18,7 @@ A simple GUI backup utility for Windows, designed to help you **back up** import
 ## Features
 
 - **Select multiple folders and files** to include in a backup
-- **Create timestamped `.tar` archives** with embedded path data
+- **Create timestamped `.tar` archives** with embedded path data; the optional "Compress backups" setting writes `.tar.gz` with a selectable level (Fast, Normal, Maximum)
 - **Embedded fingerprint** (via build script) in every backup for traceability
 - **Restore entire backups** or selectively restore individual items
 - **Preview and toggle restore items** using a collapsible folder tree
@@ -45,7 +45,7 @@ A simple GUI backup utility for Windows, designed to help you **back up** import
 ## Backup Format
 
 Each backup:
-- Is saved as a `.tar` file:
+- Is saved as a plain `.tar` file by default. With "Compress backups" on, it is saved as `.tar.gz` at the chosen level (Fast, Normal, Maximum). Both formats restore:
   ```
   backup_YYYY-MM-DD_HH-MM-SS.tar
   ```
