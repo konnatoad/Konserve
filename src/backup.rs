@@ -237,7 +237,7 @@ pub fn backup_gui(
 
         for entry in walk_entries {
             let entry_path = entry.path();
-            let metadata = match entry.metadata() {
+            let metadata = match std::fs::symlink_metadata(entry_path) {
                 Ok(m) => m,
                 Err(e) => {
                     if skip_locked {
