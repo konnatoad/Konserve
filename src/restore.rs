@@ -13,7 +13,7 @@ use tar::Archive;
 
 pub(crate) enum ArchiveSource {
     Plain(File),
-    Gzip { decoder: GzDecoder<File>, pos: u64 },
+    Gzip { decoder: Box<GzDecoder<File>>, pos: u64 },
 }
 
 impl Read for ArchiveSource {
@@ -63,7 +63,7 @@ pub(crate) fn open_archive(path: &Path) -> io::Result<ArchiveSource> {
     file.seek(SeekFrom::Start(0))?;
     if magic == [0x1f, 0x8b] {
         Ok(ArchiveSource::Gzip {
-            decoder: GzDecoder::new(file),
+            decoder: Box::new(GzDecoder::new(file)),
             pos: 0,
         })
     } else {
@@ -164,7 +164,7 @@ fn canon<S: AsRef<str>>(s: S) -> String {
 
 /// restores from the tar, if selected is given only those paths get restored
 pub fn restore_backup(
-    zip_path: &PathBuf,
+    zip_path: &Path,
     selected: Option<Vec<String>>,
     status: Arc<Mutex<String>>,
     progress: &Progress,
