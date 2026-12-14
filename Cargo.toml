@@ -7,7 +7,7 @@ build = "build.rs"
 [dependencies]
 chrono = "0.4.45"
 dirs = "7.0.0"
-eframe = "0.37.0"
+eframe = "0.38.0"
 dotenv = "0.15.0"
 png = "0.18.1"
 rfd = "0.18.0"
@@ -19,7 +19,7 @@ flate2 = { version = "1.1.9", features = ["zlib-rs"] }
 uuid = { version = "1.24.0", features = ["v4"] }
 
 [dependencies.windows]
-version = "0.62.2"
+version = "0.101.0"
 features = ["Win32_Foundation", "Win32_System_RestartManager"]
 
 [build-dependencies]
