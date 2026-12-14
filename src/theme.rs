@@ -52,8 +52,6 @@ pub fn install(ctx: &egui::Context) {
         v.window_stroke = Stroke::new(1.0, Color32::from_gray(40));
         v.faint_bg_color = CARD;
         v.extreme_bg_color = SUNKEN;
-        v.code_bg_color = SUNKEN;
-        v.striped = true;
 
         v.selection.bg_fill = Color32::from_rgba_unmultiplied(60, 130, 220, 96);
         v.selection.stroke = Stroke::new(1.0, ACCENT_HOVER);
