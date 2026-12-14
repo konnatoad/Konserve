@@ -700,7 +700,7 @@ pub fn collect_paths(root: &FolderTreeNode, verbose: bool) -> Vec<String> {
 
 /// reads fingerprint.txt out of the archive, returns entry list + uuid map
 pub fn parse_fingerprint(
-    zip_path: &PathBuf,
+    zip_path: &Path,
     verbose: bool,
 ) -> Result<(Vec<String>, HashMap<String, PathBuf>), String> {
     if verbose {

@@ -39,7 +39,7 @@ pub fn archive_extension(compress: bool) -> &'static str {
 
 enum ArchiveWriter {
     Plain(BufWriter<File>),
-    Gzip(GzEncoder<BufWriter<File>>),
+    Gzip(Box<GzEncoder<BufWriter<File>>>),
 }
 
 impl Write for ArchiveWriter {
@@ -109,7 +109,7 @@ pub fn backup_gui(
     let part_guard = PartGuard(&part_path);
     let writer = BufWriter::new(tar_file);
     let mut tar_builder = Builder::new(match compression {
-        Some(level) => ArchiveWriter::Gzip(GzEncoder::new(writer, level.level())),
+        Some(level) => ArchiveWriter::Gzip(Box::new(GzEncoder::new(writer, level.level()))),
         None => ArchiveWriter::Plain(writer),
     });
 
